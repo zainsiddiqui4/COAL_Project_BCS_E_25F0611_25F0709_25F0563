@@ -1245,7 +1245,242 @@ clc
 ret 4
 
 ;=====Portion 10=====
+; ======================= collision ==============================
+; GetTile - tile code at a pixel of the level
+; in: px, py (stack)   out: ax = tile code, bx = map index
+GetTile:
+push bp
+mov bp, sp
+push dx
+mov ax, [bp+4]                  ; py
+cmp ax, MAP_H*16
+jae gt1                         ; above (negative) or below the map: sky
+mov bx, [bp+6]                  ; px
+cmp bx, LEVEL_PX
+jae gt2                         ; outside the level: solid wall
+shr ax, 4                       ; row = py / 16
+shr bx, 4                       ; column = px / 16
+mov dx, ax
+shl ax, 6                       ; row * 64
+shl dx, 2                       ; row * 4
+sub ax, dx                      ; row * 60
+add bx, ax                      ; bx = row * 60 + column
+mov al, [map+bx]
+xor ah, ah
+jmp gt3
+gt1:
+mov ax, T_SKY
+jmp gt3
+gt2:
+mov ax, T_GROUND
+gt3:
+pop dx
+pop bp
+ret 4
+
+; SolidAt - is the tile at a pixel solid (codes 1 to 10)?
+; in: px, py (stack)   out: CF = 1 if solid   changes: none
+SolidAt:
+push bp
+mov bp, sp
+push ax
+push bx
+push word [bp+6]
+push word [bp+4]
+call GetTile
+dec al                          ; solid codes 1..10 become 0..9
+cmp al, 10                      ; CF = 1 when al < 10 (unsigned)
+pop bx
+pop ax
+pop bp
+ret 4
+
+; MoveX - adds the x speed and stops the entity at walls
+; in: entity record (stack)   out: CF = 1 if it hit a wall
+MoveX:
+push bp
+mov bp, sp
+pusha
+mov si, [bp+4]
+mov ax, [si+E_VX]
+or ax, ax
+jz mx1                          ; not moving
+cwd                             ; dx = 0 or -1 (sign of the speed)
+add [si+E_XF], ax               ; speed added to fraction + low byte of x
+adc [si+E_X+1], dl              ; carry and sign go into the high byte
+mov ax, [si+E_X]
+add ax, 13                      ; right side of the hitbox
+cmp word [si+E_VX], 0
+jg mx0
+sub ax, 11                      ; moving left: left side of the hitbox
+mx0:
+mov bx, [si+E_Y]                ; test the top of that side
+push ax
+push bx
+call SolidAt
+jc mx2
+mov cx, [si+E_H]
+add bx, cx
+dec bx                          ; bottom of that side
+push ax
+push bx
+call SolidAt
+jc mx2
+shr cx, 1
+sub bx, cx                      ; middle of that side
+push ax
+push bx
+call SolidAt
+jc mx2
+mx1:
+popa
+pop bp
+clc
+ret 2
+mx2:
+and ax, 0xfff0                  ; left edge of the wall tile
+sub ax, 14                      ; moving right: stop left of the wall
+cmp word [si+E_VX], 0
+jg mx3
+add ax, 28                      ; moving left: stop right of the wall
+mx3:
+mov [si+E_X], ax
+mov byte [si+E_XF], 0
+popa
+pop bp
+stc
+ret 2
+
+; MoveY - gravity, y speed, landing on tiles and head hits
+; in: entity record (stack)   out: CF = 1 if the head hit a tile
+MoveY:
+push bp
+mov bp, sp
+pusha
+mov si, [bp+4]
+mov ax, [si+E_VY]
+add ax, GRAVITY                 ; gravity every frame
+cmp ax, MAXFALL
+jle my1
+mov ax, MAXFALL                 ; limit of the fall speed
+my1:
+mov [si+E_VY], ax
+cwd
+add [si+E_YF], ax
+adc [si+E_Y+1], dl
+mov byte [si+E_GND], 0
+mov bx, [si+E_Y]
+mov cx, [si+E_X]
+add cx, 2                       ; left side of the hitbox
+cmp word [si+E_VY], 0
+jl my3
+add bx, [si+E_H]                ; falling: row just under the feet
+push cx
+push bx
+call SolidAt
+jc my2
+add cx, 11                      ; right side of the hitbox
+push cx
+push bx
+call SolidAt
+jnc my5
+my2:
+and bx, 0xfff0
+sub bx, [si+E_H]                ; stand on top of the tile
+mov [si+E_Y], bx
+mov byte [si+E_YF], 0
+mov word [si+E_VY], 0
+mov byte [si+E_GND], 1
+jmp my5
+my3:
+push cx                         ; rising: row at the head
+push bx
+call SolidAt
+jc my4
+add cx, 11
+push cx
+push bx
+call SolidAt
+jnc my5
+my4:
+and bx, 0xfff0
+add bx, 16                      ; just under the tile
+mov [si+E_Y], bx
+mov byte [si+E_YF], 0
+mov word [si+E_VY], 0
+popa
+pop bp
+stc
+ret 2
+my5:
+popa
+pop bp
+clc
+ret 2
+
 ;=====Portion 11=====
+; AddScore - adds points to the 32-bit score, limit 999999
+; in: points (stack)   out: scorelo, scorehi   changes: none
+AddScore:
+push bp
+mov bp, sp
+push ax
+mov ax, [bp+4]
+add [scorelo], ax
+adc word [scorehi], 0           ; carry goes into the high word
+cmp word [scorehi], 0x000f      ; 999999 = 0x000F423F
+jb as2
+ja as1
+cmp word [scorelo], 0x423f
+jbe as2
+as1:
+mov word [scorehi], 0x000f
+mov word [scorelo], 0x423f
+as2:
+pop ax
+pop bp
+ret 2
+
+; AddCoin - coin: +200 points, 100 coins give an extra life
+; in: none   out: score, coins, lives   changes: none
+AddCoin:
+push 200
+call AddScore
+inc word [coins]
+cmp word [coins], 100
+jb ac1
+mov word [coins], 0
+call AddLife
+ac1:
+ret
+
+; AddLife - one extra life, never more than 99
+; in: none   out: lives   changes: none
+AddLife:
+cmp word [lives], 99
+jae al1
+inc word [lives]
+al1:
+ret
+
+; StompPoints - points of the stomp chain (11th stomp = 1-UP)
+; in: chain   out: score, chain   changes: none
+StompPoints:
+push bx
+mov bx, [chain]
+cmp bx, 10
+jb sp1
+call AddLife
+jmp sp2
+sp1:
+shl bx, 1                       ; word table
+push word [chainpts+bx]
+call AddScore
+sp2:
+inc word [chain]
+pop bx
+ret
+
 ;=====Portion 12=====
 ; ======================= drawing ================================
 ; DrawGame - draws the level, enemies, Mario and the HUD
