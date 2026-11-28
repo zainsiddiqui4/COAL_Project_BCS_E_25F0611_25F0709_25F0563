@@ -2043,6 +2043,152 @@ popa
 ret
 
 ;=====Portion 14=====
+; ======================= variables ==============================
+bufseg    dw 0                  ; segment of the frame buffer
+oldkb     dd 0                  ; old INT 9 handler (offset, segment)
+oldtimer  dd 0                  ; old INT 8 handler
+ticks     dw 0                  ; +1 every timer tick (30 per second)
+lasttick  dw 0                  ; last tick used by the main loop
+tickacc   dw 0                  ; when to call the old timer handler
+keys      times 128 db 0        ; key table: 1 = key held down
+lastkey   db 0                  ; last key pressed (for menus)
+state     dw ST_TITLE
+menusel   dw 0                  ; 0 = START GAME, 1 = EXIT
+frame     dw 0                  ; frame counter for animations
+timer     dw 0                  ; timer of the current state
+camx      dw 0                  ; camera x (world x of the left edge)
+scorelo   dw 0                  ; 32-bit score: low word
+scorehi   dw 0                  ;               high word
+coins     dw 0
+lives     dw 3
+gtime     dw 300                ; level clock in seconds
+secticks  dw 0                  ; ticks of the current second
+bonus     dw 0                  ; time bonus of the level
+hp        dw 1                  ; 1 = Small Mario, 2 = Super Mario
+facing    dw 0                  ; 0 = right, 1 = left
+invuln    dw 0                  ; blink time after being hurt
+chain     dw 0                  ; stomps without touching the ground
+jumplock  db 0                  ; 1 = Space must be released first
+touchflag db 0                  ; 1 = flag pole touched
+oldy      dw 0                  ; Mario's y in the previous frame
+flagx     dw 0                  ; x of the flag pole
+hidehero  dw 0                  ; 1 = Mario is not drawn
+popx      dw 0                  ; coin popping out of a "?" block
+popy      dw 0
+poptime   dw 0
+hero      times ESIZE db 0      ; Mario's record
+enemies   times MAXEN*ESIZE db 0  ; Goombas, Koopas, shells, mushrooms
+font      times 1024 db 0       ; copy of the BIOS 8x8 font
+map       times MAP_W*MAP_H db 0  ; working copy of the level
+
+; ======================= tables =================================
+updtab    dw TitleUpd, PlayUpd, PauseUpd, DyingUpd
+          dw LostUpd, WinUpd, EnterUpd, EnterUpd
+drawtab   dw TitleDraw, DrawGame, PauseDraw, DrawGame
+          dw LostDraw, DrawGame, DoneDraw, OverDraw
+chainpts  dw 100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000
+flagpts   dw 5000, 5000, 5000, 5000, 2000, 800, 400, 400, 100, 100
+tilechars db '.#B?ME[]{}So|^'   ; map letter -> tile code 0..13
+tilespr   dw 0, spr_ground, spr_brick, spr_qblock, spr_qblock, spr_empty
+          dw spr_pipetop, spr_pipetop, spr_pipe, spr_pipe, spr_stair
+          dw spr_coin, spr_pole, spr_top
+tilemir   db 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0
+enspr     dw 0, spr_goomba, spr_koopa, spr_shell, spr_flat, spr_mush
+herospr   dw spr_mstand, spr_mrun, spr_mjump, spr_sstand, spr_srun, spr_sjump
+
+; enemy start table: type, x (all stand on the ground, row 9)
+enstart   dw EN_GOOMBA, 192
+          dw EN_GOOMBA, 480
+          dw EN_GOOMBA, 512
+          dw EN_KOOPA, 544
+          dw EN_GOOMBA, 688
+          dw EN_KOOPA, 736
+          dw 0
+
+; palette: colour index (a letter), red, green, blue (0 to 63)
+paltab    db 'C', 23, 36, 63     ; sky blue
+          db 'K', 0, 0, 0        ; black
+          db 'W', 63, 63, 63     ; white
+          db 'R', 54, 10, 4      ; red
+          db 'S', 63, 44, 30     ; skin
+          db 'B', 36, 20, 6      ; brown
+          db 'b', 18, 8, 2       ; dark brown
+          db 'O', 52, 28, 10     ; orange
+          db 'Y', 63, 52, 8      ; yellow
+          db 'y', 46, 28, 2      ; dark yellow
+          db 'G', 10, 44, 10     ; green
+          db 'g', 2, 24, 2       ; dark green
+          db 'l', 36, 60, 30     ; light green
+          db 'U', 10, 18, 54     ; blue
+          db 'L', 46, 46, 46     ; light grey
+          db 'D', 22, 22, 22     ; dark grey
+          db 0
+
+; ======================= texts and screen layouts ===============
+s_title1  db 'S U P E R   M A R I O', 0
+s_title2  db 'E N G I N E', 0
+s_start   db 'START GAME', 0
+s_exit    db 'EXIT', 0
+s_team1   db 'ZAIN UL ABIDEEN   25F-0611', 0
+s_team2   db 'MOHSIN HAFEEZ     25F-0709', 0
+s_team3   db 'AYESHA SARWAR     25F-0563', 0
+s_help    db 'UP/DOWN: MOVE    ENTER: SELECT', 0
+s_hud     db 'SCORE   COINS  WORLD  TIME LIVES  HP', 0
+s_world   db '1-1', 0
+s_world1  db 'WORLD 1-1', 0
+s_x       db 'x', 0
+s_paused  db 'PAUSED', 0
+s_phelp   db 'P:RESUME  ESC:TITLE', 0
+s_over    db 'GAME OVER', 0
+s_final   db 'FINAL SCORE', 0
+s_enter   db 'PRESS ENTER', 0
+s_done    db 'LEVEL COMPLETE!', 0
+s_score   db 'SCORE', 0
+s_coins   db 'COINS', 0
+s_timel   db 'TIME LEFT', 0
+s_bonus   db 'TIME BONUS (x50)', 0
+
+; each item: x, y, colour, string or variable, digits (0 = string)
+title_list dw 76, 26, YELLOW, s_title1, 0
+          dw 116, 48, WHITE, s_title2, 0
+          dw 56, 114, BLACK, s_team1, 0
+          dw 56, 124, BLACK, s_team2, 0
+          dw 56, 134, BLACK, s_team3, 0
+          dw 40, 192, BLACK, s_help, 0
+          dw -1
+hud_list  dw 8, 0, WHITE, s_hud, 0
+          dw 8, 8, WHITE, scorelo, 6
+          dw 72, 8, WHITE, s_x, 0
+          dw 80, 8, WHITE, coins, 2
+          dw 136, 8, WHITE, s_world, 0
+          dw 184, 8, WHITE, gtime, 3
+          dw 224, 8, WHITE, s_x, 0
+          dw 232, 8, WHITE, lives, 2
+          dw -1
+pause_list dw 136, 86, YELLOW, s_paused, 0
+          dw 84, 102, WHITE, s_phelp, 0
+          dw -1
+lost_list dw 124, 70, WHITE, s_world1, 0
+          dw 152, 96, WHITE, s_x, 0
+          dw 168, 96, WHITE, lives, 2
+          dw -1
+done_list dw 100, 44, YELLOW, s_done, 0
+          dw 56, 72, WHITE, s_score, 0
+          dw 208, 72, WHITE, scorelo, 6
+          dw 56, 88, WHITE, s_coins, 0
+          dw 240, 88, WHITE, coins, 2
+          dw 56, 104, WHITE, s_timel, 0
+          dw 232, 104, WHITE, gtime, 3
+          dw 56, 120, WHITE, s_bonus, 0
+          dw 216, 120, WHITE, bonus, 5
+          dw 116, 148, YELLOW, s_enter, 0
+          dw -1
+over_list dw 124, 76, RED, s_over, 0
+          dw 72, 100, WHITE, s_final, 0
+          dw 192, 100, WHITE, scorelo, 6
+          dw 116, 120, YELLOW, s_enter, 0
+          dw -1
+
 ;=====Portion 15=====
 ; ======================= level map (60 x 12) ====================
 ; . sky  # ground  B brick  ? coin block  M mushroom block  E empty
