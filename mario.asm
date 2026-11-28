@@ -983,6 +983,228 @@ ret 4
 ;=====Portion 10=====
 ;=====Portion 11=====
 ;=====Portion 12=====
+; ======================= drawing ================================
+; DrawGame - draws the level, enemies, Mario and the HUD
+; in: none   out: frame buffer   changes: none
+DrawGame:
+push SKY
+call ClearBuffer
+call DrawMap
+call DrawEntities
+call DrawHero
+call DrawHUD
+push 0
+push 192
+push 320
+push 8
+push BLACK
+call FillRect                   ; bottom 8 rows stay black
+ret
+
+; DrawMap - draws the 20 (+1) visible tile columns
+; in: camx   out: frame buffer   changes: none
+DrawMap:
+pusha
+mov ax, [camx]
+mov si, ax
+shr si, 4                       ; first column = camx / 16
+add si, map+MAP_W               ; address of that column in row 1
+and ax, 15
+neg ax
+mov dx, ax                      ; its screen x = -(camx mod 16)
+mov cx, 21
+dm1:
+mov di, si
+mov bx, 1                       ; rows 1 to 11 (row 0 is the HUD)
+dm2:
+mov al, [di]
+xor ah, ah
+push dx
+push bx
+push ax
+call DrawTile
+add di, MAP_W                   ; same column, next row
+inc bx
+cmp bx, MAP_H
+jb dm2
+add dx, 16
+inc si
+loop dm1
+popa
+ret
+
+; DrawTile - draws one map tile
+; in: screen x, row, tile code (stack)   out: frame buffer
+DrawTile:
+push bp
+mov bp, sp
+pusha
+mov bx, [bp+4]                  ; tile code
+or bx, bx
+jz dt3                          ; sky: nothing to draw
+mov di, [bp+6]
+shl di, 4                       ; y = row * 16
+mov dx, [bp+8]                  ; screen x
+cmp bx, T_COIN
+jae dt2                         ; coin and pole have transparent pixels
+cmp byte [tilemir+bx], 0
+jne dt2                         ; mirrored tile
+cmp dx, 320-16
+ja dt2                          ; not fully on the screen
+push es                         ; fast way: copy rows with block moves
+mov es, [bufseg]
+mov ax, di
+shl di, 8
+shl ax, 6
+add di, ax
+add di, dx                      ; di = y * 320 + x
+shl bx, 1
+mov si, [tilespr+bx]
+mov dx, 16
+dt1:
+mov cx, 8
+rep movsw                       ; one row = 16 pixels = 8 words
+add di, 320-16                  ; start of the next row
+dec dx
+jnz dt1
+pop es
+jmp dt3
+dt2:
+push dx                         ; slow way: DrawSprite with clipping
+push di
+mov al, [tilemir+bx]
+xor ah, ah
+shl bx, 1
+push word [tilespr+bx]
+push ax
+call DrawSprite
+dt3:
+popa
+pop bp
+ret 6
+
+; DrawEntities - enemies, shells, mushrooms and the popping coin
+; in: enemies, camx   out: frame buffer   changes: none
+DrawEntities:
+pusha
+mov si, enemies
+mov cx, MAXEN
+de1:
+mov bl, [si+E_TYPE]
+or bl, bl
+jz de4
+test bl, 0x80
+jnz de4                         ; waiting enemies are off the screen
+mov ax, [si+E_X]
+sub ax, [camx]                  ; screen x = world x - camera x
+cmp ax, -16
+jle de4
+cmp ax, 320
+jge de4
+mov dx, 0                       ; sprites look left; mirror if moving right
+cmp word [si+E_VX], 0
+jle de2
+mov dx, 1
+de2:
+cmp bl, EN_GOOMBA
+jne de3
+mov dx, [frame]                 ; Goomba walks: mirror every 8 frames
+shr dx, 3
+and dx, 1
+de3:
+xor bh, bh
+shl bx, 1
+push ax
+push word [si+E_Y]
+push word [enspr+bx]
+push dx
+call DrawSprite
+de4:
+add si, ESIZE
+loop de1
+cmp word [poptime], 0
+je de5
+mov ax, [popx]
+sub ax, [camx]
+push ax
+push word [popy]
+push spr_coin
+push 0
+call DrawSprite
+de5:
+popa
+ret
+
+; DrawHero - Mario with the pose for his movement (blinks if hurt)
+; in: hero, hp, facing   out: frame buffer   changes: none
+DrawHero:
+pusha
+cmp word [hidehero], 0
+jne dh9
+cmp word [invuln], 0
+je dh1
+test word [frame], 2
+jnz dh9                         ; blinking: skip some frames
+dh1:
+mov si, 0                       ; pose: 0 stand, 1 run, 2 jump
+cmp byte [hero+E_GND], 0
+jne dh2
+mov si, 2
+jmp dh3
+dh2:
+cmp word [hero+E_VX], 0
+je dh3
+test word [frame], 4
+jz dh3                          ; running: change the frame every 4
+mov si, 1
+dh3:
+shl si, 1
+mov ax, [facing]                ; bit 0: mirror when facing left
+cmp word [hp], 2
+jne dh4
+or ax, 2                        ; bit 1: Super Mario is 16 x 32
+add si, 6
+dh4:
+mov bx, [hero+E_X]
+sub bx, [camx]
+push bx
+push word [hero+E_Y]
+push word [herospr+si]
+push ax
+call DrawSprite
+dh9:
+popa
+ret
+
+; DrawHUD - score, coins, world, time, lives and health hearts
+; in: none   out: frame buffer   changes: none
+DrawHUD:
+push ax
+push 0
+push 0
+push 320
+push 16
+push BLACK
+call FillRect
+push hud_list
+call DrawList
+push 280                        ; heart 1 (character 3 of the font)
+push 8
+push RED
+push 3
+call DrawChar
+mov ax, GREY                    ; heart 2 is filled for Super Mario
+cmp word [hp], 2
+jne hu1
+mov ax, RED
+hu1:
+push 288
+push 8
+push ax
+push 3
+call DrawChar
+pop ax
+ret
 ;=====Portion 13=====
 ;=====Portion 14=====
 ;=====Portion 15=====
