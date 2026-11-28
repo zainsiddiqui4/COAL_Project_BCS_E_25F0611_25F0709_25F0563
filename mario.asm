@@ -410,7 +410,398 @@ call DrawList
 ret
 ;=====Portion 7=====
 ;=====Portion 8=====
+; HeroVsEnemies - tests Mario against every record of the table
+; in: hero, enemies   out: game variables   changes: none
+HeroVsEnemies:
+pusha
+mov ax, [hero+E_VY]             ; speed before any bounce of this frame
+mov si, enemies
+mov cx, MAXEN
+hv1:
+push si
+push ax
+call HeroVsOne
+add si, ESIZE
+loop hv1
+popa
+ret
+
+; HeroVsOne - stomp, kick, damage or mushroom for one record
+; in: record, Mario's y speed (stack)   out: game variables
+HeroVsOne:
+push bp
+mov bp, sp
+pusha
+mov si, [bp+6]                  ; the record
+mov al, [si+E_TYPE]
+cmp al, EN_FLAT
+je ho_end                       ; flat Goomba cannot be touched
+or al, al
+jz ho_end                       ; empty slot
+test al, 0x80
+jnz ho_end                      ; still waiting
+push hero
+push si
+call Overlap
+jc ho1
+ho_end:
+popa
+pop bp
+ret 4
+ho1:
+cmp al, EN_MUSH
+jne ho2
+mov byte [si+E_TYPE], 0         ; mushroom: +1000, Small becomes Super
+push 1000
+call AddScore
+cmp word [hp], 2
+je ho_end
+mov word [hp], 2
+mov word [hero+E_H], 32
+sub word [hero+E_Y], 16         ; feet stay at the same place
+jmp ho_end
+ho2:
+cmp word [bp+4], 0              ; stomp test: Mario falling, and his
+jle ho_side                     ; feet were above the upper half of the
+mov ax, [oldy]                  ; enemy in the previous frame
+add ax, [hero+E_H]
+mov dx, [si+E_Y]
+add dx, 8
+cmp ax, dx
+jg ho_side
+cmp byte [si+E_TYPE], EN_SHELL
+jne ho3
+cmp word [si+E_VX], 0
+je ho_kick                      ; stomping a still shell kicks it
+mov word [si+E_VX], 0           ; stomping a sliding shell stops it
+jmp ho5
+ho3:
+cmp byte [si+E_TYPE], EN_GOOMBA
+jne ho4
+mov byte [si+E_TYPE], EN_FLAT
+mov word [si+E_TIM], 30         ; flat for 1 second
+jmp ho5
+ho4:
+mov byte [si+E_TYPE], EN_SHELL  ; Koopa goes into its shell
+mov word [si+E_VX], 0
+ho5:
+call StompPoints
+mov ax, BOUNCE
+cmp byte [keys+K_SPACE], 0
+je ho6
+mov ax, JUMPV                   ; jump key held: higher bounce
+ho6:
+mov [hero+E_VY], ax
+jmp ho_end
+ho_kick:
+push 400
+call AddScore
+mov word [si+E_TIM], 8          ; shell ignores Mario for 8 frames
+mov ax, SHELLV
+mov bx, [hero+E_X]
+cmp bx, [si+E_X]
+jle ho7                         ; Mario on the left: slide right
+neg ax
+ho7:
+mov [si+E_VX], ax
+jmp ho_end
+ho_side:
+cmp byte [si+E_TYPE], EN_SHELL
+jne ho8
+cmp word [si+E_TIM], 0
+jne ho9                         ; just kicked: no damage
+cmp word [si+E_VX], 0
+je ho_kick                      ; touching a still shell kicks it
+ho8:
+cmp word [invuln], 0
+jne ho9                         ; blinking: no damage
+call HurtMario
+ho9:
+jmp ho_end
+
+; HurtMario - Super becomes Small and blinks, Small Mario dies
+; in: hp   out: hp, state   changes: none
+HurtMario:
+pusha
+cmp word [state], ST_PLAY
+jne hm2                         ; already dying
+cmp word [hp], 2
+jne hm1
+mov word [hp], 1
+mov word [hero+E_H], 16
+add word [hero+E_Y], 16         ; feet stay at the same place
+mov word [invuln], INV_TIME
+jmp hm2
+hm1:
+push DIEV
+call StartDeath
+hm2:
+popa
+ret
+
+; StartDeath - freezes the game and starts the death animation
+; in: y speed of the hop (stack)   out: state   changes: none
+StartDeath:
+push bp
+mov bp, sp
+push ax
+mov ax, [bp+4]
+mov [hero+E_VY], ax
+mov word [hero+E_VX], 0
+mov byte [hero+E_GND], 0        ; jumping pose
+mov word [invuln], 0
+mov word [timer], 50            ; about 1.5 seconds
+mov word [state], ST_DYING
+pop ax
+pop bp
+ret 2
+
+; StartWin - flag points by the height of Mario's feet
+; in: hero, flagx   out: score, state   changes: none
+StartWin:
+pusha
+mov bx, [hero+E_Y]
+add bx, [hero+E_H]
+dec bx                          ; bottom edge of Mario
+sar bx, 4                       ; map row of the feet
+cmp bx, 9
+jle sw1
+mov bx, 9
+sw1:
+shl bx, 1
+push word [flagpts+bx]
+call AddScore
+mov ax, [flagx]
+sub ax, 6                       ; Mario holds the pole
+mov [hero+E_X], ax
+mov word [hero+E_VX], 0
+mov word [timer], 30            ; 1 second walking into the castle
+mov word [state], ST_WIN
+popa
+ret
+
+; UpdateClock - level clock, blink timer and the popping coin
+; in: none   out: gtime, invuln   changes: none
+UpdateClock:
+cmp word [invuln], 0
+je uk1
+dec word [invuln]
+uk1:
+cmp word [poptime], 0
+je uk2
+dec word [poptime]
+sub word [popy], 2              ; popping coin moves up
+uk2:
+inc word [secticks]
+cmp word [secticks], 30         ; 30 ticks = 1 second
+jb uk3
+mov word [secticks], 0
+dec word [gtime]
+jnz uk3
+push DIEV                       ; time is up: Mario dies
+call StartDeath
+uk3:
+ret
+
+; UpdateCamera - follows Mario after the middle, never moves back
+; in: hero   out: camx   changes: none
+UpdateCamera:
+push ax
+mov ax, [hero+E_X]
+sub ax, 160                     ; camera that keeps Mario at x 160
+cmp ax, CAM_MAX
+jle uc1
+mov ax, CAM_MAX                 ; end of the level
+uc1:
+cmp ax, [camx]
+jle uc2                         ; never move the camera to the left
+mov [camx], ax
+uc2:
+mov ax, [camx]
+cmp [hero+E_X], ax
+jge uc3
+mov [hero+E_X], ax              ; invisible wall at the left edge
+mov word [hero+E_VX], 0
+uc3:
+pop ax
+ret
 ;=====Portion 9=====
+; UpdateEnemies - updates every record of the enemy table
+; in: enemies   out: enemies   changes: none
+UpdateEnemies:
+pusha
+mov si, enemies
+mov cx, MAXEN
+ue0:
+push si
+call UpdateEnemy
+add si, ESIZE                   ; next record
+loop ue0
+popa
+ret
+
+; UpdateEnemy - moves one Goomba, Koopa, shell or mushroom
+; in: record (stack)   out: record   changes: none
+UpdateEnemy:
+push bp
+mov bp, sp
+pusha
+mov si, [bp+4]
+mov al, [si+E_TYPE]
+or al, al
+jz ue9                          ; empty slot
+test al, 0x80
+jz ue2
+mov ax, [camx]                  ; waiting: start walking when within
+add ax, 320+16                  ; one tile of the screen
+cmp [si+E_X], ax
+jg ue9
+and byte [si+E_TYPE], 0x7f      ; clear the waiting bit
+ue2:
+mov al, [si+E_TYPE]
+cmp al, EN_FLAT
+jne ue3
+dec word [si+E_TIM]             ; flat Goomba disappears after 1 s
+jnz ue9
+mov byte [si+E_TYPE], 0
+jmp ue9
+ue3:
+cmp word [si+E_TIM], 0          ; shell kick grace frames
+je ue4
+dec word [si+E_TIM]
+ue4:
+cmp al, EN_KOOPA                ; Koopa turns around at platform edges
+jne ue6
+cmp byte [si+E_GND], 0
+je ue6
+mov ax, [si+E_X]
+add ax, 15                      ; ground just ahead of the front foot
+cmp word [si+E_VX], 0
+jg ue5
+sub ax, 15
+ue5:
+mov bx, [si+E_Y]
+add bx, 16
+push ax
+push bx
+call SolidAt
+jc ue6
+neg word [si+E_VX]              ; no ground ahead: turn around
+ue6:
+push si
+call MoveX
+jnc ue7
+neg word [si+E_VX]              ; wall: turn around
+ue7:
+push si
+call MoveY
+push si
+call EnemyContacts
+cmp word [si+E_Y], 200          ; fell below the map: remove
+jge ue8
+mov ax, [camx]
+sub ax, 48
+cmp [si+E_X], ax                ; far left of the screen: remove
+jg ue9
+ue8:
+mov byte [si+E_TYPE], 0
+ue9:
+popa
+pop bp
+ret 2
+
+; EnemyContacts - walkers turn at each other, a sliding shell kills
+; in: entity record (stack)   out: enemies, score   changes: none
+EnemyContacts:
+push bp
+mov bp, sp
+pusha
+mov si, [bp+4]
+mov al, [si+E_TYPE]
+cmp al, EN_SHELL
+jne ec1
+cmp word [si+E_VX], 0
+je ec9                          ; a still shell does nothing
+jmp ec2
+ec1:
+cmp al, EN_KOOPA
+ja ec9                          ; only Goomba (1) and Koopa (2) walk
+ec2:
+mov di, enemies
+mov cx, MAXEN
+ec3:
+cmp di, si
+je ec8                          ; do not test against itself
+mov al, [di+E_TYPE]
+cmp al, EN_GOOMBA
+je ec4
+cmp al, EN_KOOPA
+jne ec8
+ec4:
+push si
+push di
+call Overlap
+jnc ec8
+cmp byte [si+E_TYPE], EN_SHELL
+jne ec5
+mov byte [di+E_TYPE], 0         ; the shell knocks the enemy out
+push 500
+call AddScore
+jmp ec8
+ec5:
+mov ax, [si+E_VX]               ; walk away from the other enemy
+or ax, ax
+jns ec6
+neg ax                          ; ax = speed without sign
+ec6:
+mov bx, [si+E_X]
+cmp bx, [di+E_X]
+jge ec7                         ; we are on the right: go right
+neg ax
+ec7:
+mov [si+E_VX], ax
+ec8:
+add di, ESIZE
+loop ec3
+ec9:
+popa
+pop bp
+ret 2
+
+; Overlap - rectangle test between two entity hitboxes (12 wide)
+; in: record A, record B (stack)   out: CF = 1 if they overlap
+Overlap:
+push bp
+mov bp, sp
+pusha
+mov si, [bp+6]                  ; record A
+mov di, [bp+4]                  ; record B
+mov ax, [si+E_X]
+sub ax, [di+E_X]
+jns ov1
+neg ax                          ; ax = distance between the x values
+ov1:
+cmp ax, 12
+jge ov2                         ; too far apart left/right
+mov ax, [si+E_Y]
+mov bx, [di+E_Y]
+mov dx, bx
+add dx, [di+E_H]
+cmp ax, dx
+jge ov2                         ; A is below B
+add ax, [si+E_H]
+cmp bx, ax
+jge ov2                         ; B is below A
+popa
+pop bp
+stc
+ret 4
+ov2:
+popa
+pop bp
+clc
+ret 4
+
 ;=====Portion 10=====
 ;=====Portion 11=====
 ;=====Portion 12=====
