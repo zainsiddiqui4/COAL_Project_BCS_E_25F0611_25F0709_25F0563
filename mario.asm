@@ -222,6 +222,62 @@ mov ax, 0x4c00
 int 0x21
 
 ;=====Portion 4=====
+; ======================= interrupts =============================
+; KbdISR - INT 9: reads a scan code and updates the key table
+; in: port 0x60   out: keys, lastkey   changes: none
+KbdISR:
+push ax
+push bx
+in al, 0x60                     ; scan code from the keyboard
+cmp al, 0xe0
+je kb3                          ; arrow key prefix byte: ignore it
+mov bl, al
+and bx, 0x007f                  ; bx = key number (release bit removed)
+test al, 0x80                   ; bit 7 set = key released
+jnz kb2
+mov byte [cs:keys+bx], 1
+mov [cs:lastkey], al            ; last key pressed (used by menus)
+jmp kb3
+kb2:
+mov byte [cs:keys+bx], 0
+kb3:
+mov al, 0x20
+out 0x20, al                    ; end of interrupt
+pop bx
+pop ax
+iret
+
+; TimerISR - INT 8: counts game ticks (30 per second)
+; The old BIOS handler is chained only every 65536 PIT counts, so the
+; DOS clock still runs at its normal speed.   changes: none
+TimerISR:
+push ax
+inc word [cs:ticks]
+mov ax, TIMER_DIV
+add [cs:tickacc], ax
+jc ti1                          ; carry: a normal 18.2 Hz tick has passed
+mov al, 0x20
+out 0x20, al                    ; end of interrupt
+pop ax
+iret
+ti1:
+pop ax
+jmp far [cs:oldtimer]           ; old handler sends EOI and does IRET
+
+; WaitTick - waits for the next timer tick
+; in: none   out: ax = ticks passed (1 to 4)   changes: ax
+WaitTick:
+hlt                             ; sleep until an interrupt arrives
+mov ax, [ticks]
+sub ax, [lasttick]
+jz WaitTick                     ; no new tick yet
+add [lasttick], ax
+cmp ax, 4
+jbe wt1
+mov ax, 4                       ; never catch up more than 4 frames
+wt1:
+ret
+
 ;=====Portion 5=====
 ; ======================= game states ============================
 ; TitleUpd - Up/Down move the highlight, Enter selects, Esc exits
