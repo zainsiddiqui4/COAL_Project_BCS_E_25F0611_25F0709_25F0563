@@ -100,6 +100,84 @@ K_T       equ 0x14              ; debug: time = 5
 K_C       equ 0x2e              ; debug: coins = 99
 
 ;=====Portion 2=====
+; ======================= start ==================================
+start:
+cld
+mov ax, cs
+add ax, 0x1000                  ; the 64 KB segment after our program is free
+mov [bufseg], ax                ; it holds the off-screen frame buffer
+
+; copy the BIOS 8x8 font into our font table
+push ds
+mov ax, 0x1130
+mov bh, 3
+int 0x10                        ; es:bp -> BIOS 8x8 font
+mov si, bp
+push es
+pop ds                          ; ds:si = BIOS font
+push cs
+pop es                          ; es:di = our table
+mov di, font
+mov cx, 1024                    ; 128 characters x 8 bytes
+rep movsb
+pop ds
+
+; sprite pixels '.' become colour 0 (transparent)
+mov si, spr_start
+mov cx, spr_end-spr_start
+fix1:
+cmp byte [si], '.'
+jne fix2
+mov byte [si], 0
+fix2:
+inc si
+loop fix1
+
+; map letters become tile codes (position of the letter in tilechars)
+mov si, map_orig
+mov cx, MAP_W*MAP_H
+fix3:
+push cx
+mov al, [si]
+mov di, tilechars
+mov cx, 14
+repne scasb                     ; search the letter in tilechars
+sub di, tilechars+1             ; di = position of the letter
+mov ax, di
+mov [si], al
+inc si
+pop cx
+loop fix3
+
+mov ax, 0x0013
+int 0x10                        ; VGA mode 13h: 320 x 200, 256 colours
+call SetPalette
+
+; save the old keyboard and timer handlers, then install ours
+mov ax, 0x3509
+int 0x21                        ; es:bx = old INT 9 handler
+mov [oldkb], bx
+mov [oldkb+2], es
+mov ax, 0x3508
+int 0x21                        ; es:bx = old INT 8 handler
+mov [oldtimer], bx
+mov [oldtimer+2], es
+push cs
+pop es
+mov dx, KbdISR
+mov ax, 0x2509
+int 0x21                        ; ds:dx = new INT 9 handler
+mov dx, TimerISR
+mov ax, 0x2508
+int 0x21
+; timer channel 0 at 30 ticks per second
+mov al, 0x36
+out 0x43, al                    ; channel 0, low byte then high byte
+mov ax, TIMER_DIV
+out 0x40, al
+mov al, ah
+out 0x40, al
+
 ;=====Portion 3=====
 ; ======================= main loop ==============================
 ; Every timer tick runs one update of the current state. If drawing
